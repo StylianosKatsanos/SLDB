@@ -478,6 +478,7 @@ class MainWindow(QMainWindow):
                                  name=project_name: self._sld_windows.pop(name, None))
         
         self._sld_windows[project_name] = window
+        window.setAttribute(Qt.WA_DeleteOnClose)
         window.show()
 
     def open_about(self):
