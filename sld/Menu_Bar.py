@@ -14,10 +14,6 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
 
-from .detail_table_model import DetailTableModel
-from .dialogs import NodeDialog
-from .model import RelationshipRow
-
 
 """QMenuBar for file access: no DB Logic"""
 class SLDMenuBar(QMenuBar):

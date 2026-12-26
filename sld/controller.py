@@ -23,6 +23,9 @@ class SLDController:
     def __init__(self, model: SLDModel, view: SLDView) -> None:
         self.model = model
         self.view = view
+        # Filled by reload_tree(); used to draw the Graph tab.
+        self._nodes_by_id: Dict[int, RelationshipRow] = {}
+        self._children_by_id: Dict[int, List[RelationshipRow]] = {}
         self.view.selection_changed.connect(self.on_tree_selection_changed)
         self.view.detail_value_changed.connect(self.on_detail_value_changed)
         self.view.add_requested.connect(self.add_node)
@@ -45,6 +48,8 @@ class SLDController:
                 root_rows.append(rel)
             else:
                 children.setdefault(parent_id, []).append(rel)
+        self._nodes_by_id = by_id
+        self._children_by_id = children
 
         def add_subtree(parent_item: Optional[QTreeWidgetItem], rel: RelationshipRow, visited: Set[int]) -> None:
             if rel.node_id in visited:
@@ -64,7 +69,7 @@ class SLDController:
         if top is not None:
             self.view.tree.setCurrentItem(top)
         else:
-            self.view.set_detail_data(None)
+            self._show_node(None)
 
     # ---------------- Parent checks ----------------
 
@@ -97,12 +102,19 @@ class SLDController:
 
     # ---------------- View events ----------------
 
-    def on_tree_selection_changed(self) -> None:
-        node_id = self.view.selected_node_id()
-        if node_id is None:
-            self.view.set_detail_data(None)
+    def _show_node(self, node_id: Optional[int]) -> None:
+        """Fill the Details and Graph tabs for ``node_id`` (None clears them)."""
+        rel = self.model.get_relationship(node_id) if node_id is not None else None
+        self.view.set_detail_data(rel)
+        if rel is None:
+            self.view.set_graph_data(None, None, [])
             return
-        self.view.set_detail_data(self.model.get_relationship(node_id))
+        parent = self._nodes_by_id.get(rel.parent_id) if rel.parent_id != rel.node_id else None
+        children = sorted(self._children_by_id.get(rel.node_id, []), key=lambda x: x.entry_name.lower())
+        self.view.set_graph_data(rel, parent, children)
+
+    def on_tree_selection_changed(self) -> None:
+        self._show_node(self.view.selected_node_id())
 
     def on_detail_value_changed(self, field_name: str, new_value: str) -> None:
         node_id = self.view.current_node_id
@@ -136,7 +148,7 @@ class SLDController:
     def add_node(self) -> None:
         seed_parent = self.view.selected_entry_name() or ""
         data = RelationshipRow(entry_name="", attached_to=seed_parent, entry_type=None)
-        payload = self.view.open_node_dialog(title="Add node", data=data)
+        payload = self.view.add_node_dialog(title="Add node", data=data)
         if payload is None:
             return
         try:
@@ -171,7 +183,7 @@ class SLDController:
             self.view.show_error("Missing node", "The selected node no longer exists in the database.")
             self.reload_tree()
             return
-        payload = self.view.open_node_dialog(title="Edit node", data=current)
+        payload = self.view.edit_node_dialog(title="Edit node", data=current)
         if payload is None:
             return
         try:

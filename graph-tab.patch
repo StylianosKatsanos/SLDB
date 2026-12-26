@@ -1,0 +1,532 @@
+From f49ea2d3e7de64d1accfe3d2d0eaad72689881c0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Fri, 25 Dec 2026 17:01:55 +0000
+Subject: [PATCH] SLD Editor: Graph tab showing the selected node's parent and
+ children
+
+Adds a Graph tab next to Details. The selected node sits in the middle,
+its parent on the left (incoming) and its children on the right
+(outgoing), with zoom, pan and fit-to-view. Clicking a node selects it
+in the tree.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_0178m9NrmxDiCrF3MLfJdpcX
+---
+ sld/controller.py        |  24 ++-
+ sld/graph_view.py        | 312 +++++++++++++++++++++++++++++++++++++++
+ sld/view.py              |  21 ++-
+ tests/test_graph_view.py |  64 ++++++++
+ 4 files changed, 413 insertions(+), 8 deletions(-)
+ create mode 100644 sld/graph_view.py
+ create mode 100644 tests/test_graph_view.py
+
+diff --git a/sld/controller.py b/sld/controller.py
+index 20ea658..5c065c1 100644
+--- a/sld/controller.py
++++ b/sld/controller.py
+@@ -21,6 +21,9 @@ class SLDController:
+     def __init__(self, model: SLDModel, view: SLDView) -> None:
+         self.model = model
+         self.view = view
++        # Filled by reload_tree(); used to draw the Graph tab.
++        self._nodes_by_id: Dict[int, RelationshipRow] = {}
++        self._children_by_id: Dict[int, List[RelationshipRow]] = {}
+         self.view.selection_changed.connect(self.on_tree_selection_changed)
+         self.view.detail_value_changed.connect(self.on_detail_value_changed)
+         self.view.add_requested.connect(self.add_node)
+@@ -43,6 +46,8 @@ class SLDController:
+                 root_rows.append(rel)
+             else:
+                 children.setdefault(parent_id, []).append(rel)
++        self._nodes_by_id = by_id
++        self._children_by_id = children
+ 
+         def add_subtree(parent_item: Optional[QTreeWidgetItem], rel: RelationshipRow, visited: Set[int]) -> None:
+             if rel.node_id in visited:
+@@ -62,7 +67,7 @@ class SLDController:
+         if top is not None:
+             self.view.tree.setCurrentItem(top)
+         else:
+-            self.view.set_detail_data(None)
++            self._show_node(None)
+ 
+     # ---------------- Parent checks ----------------
+ 
+@@ -95,12 +100,19 @@ class SLDController:
+ 
+     # ---------------- View events ----------------
+ 
+-    def on_tree_selection_changed(self) -> None:
+-        node_id = self.view.selected_node_id()
+-        if node_id is None:
+-            self.view.set_detail_data(None)
++    def _show_node(self, node_id: Optional[int]) -> None:
++        """Fill the Details and Graph tabs for ``node_id`` (None clears them)."""
++        rel = self.model.get_relationship(node_id) if node_id is not None else None
++        self.view.set_detail_data(rel)
++        if rel is None:
++            self.view.set_graph_data(None, None, [])
+             return
+-        self.view.set_detail_data(self.model.get_relationship(node_id))
++        parent = self._nodes_by_id.get(rel.parent_id) if rel.parent_id != rel.node_id else None
++        children = sorted(self._children_by_id.get(rel.node_id, []), key=lambda x: x.entry_name.lower())
++        self.view.set_graph_data(rel, parent, children)
++
++    def on_tree_selection_changed(self) -> None:
++        self._show_node(self.view.selected_node_id())
+ 
+     def on_detail_value_changed(self, field_name: str, new_value: str) -> None:
+         node_id = self.view.current_node_id
+diff --git a/sld/graph_view.py b/sld/graph_view.py
+new file mode 100644
+index 0000000..34a88a4
+--- /dev/null
++++ b/sld/graph_view.py
+@@ -0,0 +1,312 @@
++# -*- coding: utf-8 -*-
++"""Graph tab: the selected node with its parent (incoming) and children (outgoing).
++
++UI only, like view.py: the controller hands over RelationshipRows and this
++widget draws them. Clicking a node emits ``node_clicked`` with its NodeID.
++"""
++from __future__ import annotations
++
++from typing import List, Optional
++
++from PySide6.QtCore import QPointF, QRectF, Qt, Signal
++from PySide6.QtGui import QBrush, QColor, QFont, QFontMetricsF, QPainter, QPainterPath, QPen, QPolygonF
++from PySide6.QtWidgets import (
++    QGraphicsItem,
++    QGraphicsPathItem,
++    QGraphicsScene,
++    QGraphicsSimpleTextItem,
++    QGraphicsView,
++    QHBoxLayout,
++    QLabel,
++    QToolButton,
++    QWidget,
++)
++
++from .model import RelationshipRow
++
++NODE_WIDTH = 220
++NODE_HEIGHT = 72
++COLUMN_GAP = 140
++ROW_GAP = 22
++EDGE_LABEL = "child"
++
++MIN_ZOOM = 0.1
++MAX_ZOOM = 3.0
++ZOOM_STEP = 1.15
++
++BACKGROUND = QColor("#f8f9fb")
++DOT = QColor("#d5d9e0")
++CARD = QColor("#ffffff")
++CARD_BORDER = QColor("#dde1e7")
++SELECTED_CARD = QColor("#fbeee0")
++SELECTED_BORDER = QColor("#d9822b")
++ICON_BACKGROUND = QColor("#e8eefc")
++ICON_TEXT = QColor("#2f5bd3")
++TITLE_TEXT = QColor("#1f2328")
++SUBTITLE_TEXT = QColor("#57606a")
++EDGE = QColor("#9a9a9a")
++
++
++class NodeItem(QGraphicsPathItem):
++    """A rounded card: type initial in a small icon, the name and the type."""
++
++    def __init__(self, rel: RelationshipRow, selected: bool) -> None:
++        path = QPainterPath()
++        path.addRoundedRect(QRectF(0, 0, NODE_WIDTH, NODE_HEIGHT), 10, 10)
++        super().__init__(path)
++        self.node_id = rel.node_id
++        self.setBrush(QBrush(SELECTED_CARD if selected else CARD))
++        self.setPen(QPen(SELECTED_BORDER if selected else CARD_BORDER, 2 if selected else 1))
++        if not selected:
++            self.setCursor(Qt.PointingHandCursor)
++            self.setToolTip(f"Show '{rel.entry_name}'")
++
++        entry_type = rel.entry_type or "—"
++
++        icon_path = QPainterPath()
++        icon_path.addRoundedRect(QRectF(0, 0, 36, 36), 8, 8)
++        icon = QGraphicsPathItem(icon_path, self)
++        icon.setPos(12, (NODE_HEIGHT - 36) / 2)
++        icon.setBrush(QBrush(ICON_BACKGROUND))
++        icon.setPen(QPen(Qt.NoPen))
++        initial = QGraphicsSimpleTextItem(entry_type[:1].upper(), icon)
++        initial_font = QFont()
++        initial_font.setBold(True)
++        initial_font.setPointSize(11)
++        initial.setFont(initial_font)
++        initial.setBrush(QBrush(ICON_TEXT))
++        bounds = initial.boundingRect()
++        initial.setPos((36 - bounds.width()) / 2, (36 - bounds.height()) / 2)
++
++        text_left = 60
++        text_width = NODE_WIDTH - text_left - 12
++
++        title = QGraphicsSimpleTextItem(self)
++        title_font = QFont()
++        title_font.setBold(True)
++        title_font.setPointSize(10)
++        title.setFont(title_font)
++        title.setBrush(QBrush(TITLE_TEXT))
++        title.setText(_elide(title, rel.entry_name, text_width))
++        title.setPos(text_left, 16)
++
++        subtitle = QGraphicsSimpleTextItem(self)
++        subtitle_font = QFont("Monospace")
++        subtitle_font.setStyleHint(QFont.Monospace)
++        subtitle_font.setPointSize(9)
++        subtitle.setFont(subtitle_font)
++        subtitle.setBrush(QBrush(SUBTITLE_TEXT))
++        subtitle.setText(_elide(subtitle, entry_type, text_width))
++        subtitle.setPos(text_left, 40)
++
++    def left_anchor(self) -> QPointF:
++        return self.pos() + QPointF(0, NODE_HEIGHT / 2)
++
++    def right_anchor(self) -> QPointF:
++        return self.pos() + QPointF(NODE_WIDTH, NODE_HEIGHT / 2)
++
++
++def _elide(item: QGraphicsSimpleTextItem, text: str, width: float) -> str:
++    return QFontMetricsF(item.font()).elidedText(text, Qt.ElideRight, width)
++
++
++class GraphCanvas(QGraphicsView):
++    """Dotted, zoomable, pannable canvas. Emits the NodeID of a clicked card."""
++
++    node_clicked = Signal(int)
++    zoom_changed = Signal(float)
++
++    def __init__(self, parent: Optional[QWidget] = None) -> None:
++        super().__init__(parent)
++        self.setScene(QGraphicsScene(self))
++        self.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
++        self.setDragMode(QGraphicsView.ScrollHandDrag)
++        self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
++        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
++        self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
++        self.setFrameShape(QGraphicsView.NoFrame)
++
++    def zoom(self) -> float:
++        return self.transform().m11()
++
++    def set_zoom(self, factor: float) -> None:
++        factor = max(MIN_ZOOM, min(MAX_ZOOM, factor))
++        self.scale(factor / self.zoom(), factor / self.zoom())
++        self.zoom_changed.emit(self.zoom())
++
++    def fit(self) -> None:
++        rect = self.scene().itemsBoundingRect()
++        if rect.isEmpty():
++            return
++        self.resetTransform()
++        self.fitInView(rect.adjusted(-40, -40, 40, 40), Qt.KeepAspectRatio)
++        # Never blow a small graph up past its natural size.
++        if self.zoom() > 1.0:
++            self.resetTransform()
++            self.centerOn(rect.center())
++        self.zoom_changed.emit(self.zoom())
++
++    def wheelEvent(self, event) -> None:
++        step = ZOOM_STEP if event.angleDelta().y() > 0 else 1 / ZOOM_STEP
++        self.set_zoom(self.zoom() * step)
++
++    def mousePressEvent(self, event) -> None:
++        item = self.itemAt(event.position().toPoint())
++        while item is not None and not isinstance(item, NodeItem):
++            item = item.parentItem()
++        if event.button() == Qt.LeftButton and isinstance(item, NodeItem) and item.node_id is not None:
++            self.node_clicked.emit(item.node_id)
++            return
++        super().mousePressEvent(event)
++
++    def drawBackground(self, painter: QPainter, rect: QRectF) -> None:
++        painter.fillRect(rect, BACKGROUND)
++        spacing = 20
++        painter.setPen(QPen(DOT, 2))
++        left = int(rect.left()) - int(rect.left()) % spacing
++        top = int(rect.top()) - int(rect.top()) % spacing
++        points = [
++            QPointF(x, y)
++            for x in range(left, int(rect.right()) + 1, spacing)
++            for y in range(top, int(rect.bottom()) + 1, spacing)
++        ]
++        painter.drawPoints(points)
++
++
++class NodeGraphView(QWidget):
++    """The Graph tab: canvas, Incoming/Outgoing counters and zoom controls."""
++
++    node_clicked = Signal(int)
++
++    def __init__(self, parent: Optional[QWidget] = None) -> None:
++        super().__init__(parent)
++        self.canvas = GraphCanvas(self)
++        self.canvas.node_clicked.connect(self.node_clicked.emit)
++        self.canvas.zoom_changed.connect(self._update_zoom_label)
++
++        self.incoming_label = self._badge()
++        self.outgoing_label = self._badge()
++
++        self.zoom_bar = QWidget(self)
++        self.zoom_bar.setObjectName("zoomBar")
++        self.zoom_bar.setStyleSheet(
++            "#zoomBar { background: white; border: 1px solid #dde1e7; border-radius: 8px; }"
++            "QToolButton { border: none; padding: 4px 8px; font-size: 14px; }"
++            "QToolButton:hover { background: #eef1f5; border-radius: 4px; }"
++        )
++        bar_layout = QHBoxLayout(self.zoom_bar)
++        bar_layout.setContentsMargins(6, 4, 6, 4)
++        self.zoom_out_button = self._tool_button("−", "Zoom out", lambda: self.canvas.set_zoom(self.canvas.zoom() / ZOOM_STEP))
++        self.zoom_label = QLabel("100%")
++        self.zoom_label.setAlignment(Qt.AlignCenter)
++        self.zoom_label.setMinimumWidth(48)
++        self.zoom_in_button = self._tool_button("+", "Zoom in", lambda: self.canvas.set_zoom(self.canvas.zoom() * ZOOM_STEP))
++        self.fit_button = self._tool_button("⛶", "Fit to view", self.canvas.fit)
++        for widget in (self.zoom_out_button, self.zoom_label, self.zoom_in_button, self.fit_button):
++            bar_layout.addWidget(widget)
++
++        self.set_graph(None, None, [])
++
++    def _badge(self) -> QLabel:
++        label = QLabel(self)
++        label.setStyleSheet(
++            "background: white; border: 1px solid #dde1e7; border-radius: 8px;"
++            "padding: 4px 10px; color: #57606a;"
++        )
++        return label
++
++    def _tool_button(self, text: str, tooltip: str, slot) -> QToolButton:
++        button = QToolButton(self.zoom_bar)
++        button.setText(text)
++        button.setToolTip(tooltip)
++        button.clicked.connect(slot)
++        return button
++
++    def _update_zoom_label(self, zoom: float) -> None:
++        self.zoom_label.setText(f"{round(zoom * 100)}%")
++
++    def set_graph(
++        self,
++        rel: Optional[RelationshipRow],
++        parent: Optional[RelationshipRow],
++        children: List[RelationshipRow],
++    ) -> None:
++        """Draw ``rel`` in the middle, ``parent`` on the left and ``children`` on the right."""
++        scene = self.canvas.scene()
++        scene.clear()
++        incoming = 1 if rel is not None and parent is not None else 0
++        outgoing = len(children) if rel is not None else 0
++        self.incoming_label.setText(f"Incoming  <b>{incoming}</b>")
++        self.outgoing_label.setText(f"Outgoing  <b>{outgoing}</b>")
++        self._place_overlays()
++        if rel is None:
++            return
++
++        center = self._add_node(rel, selected=True, x=0, y=0)
++        column_x = NODE_WIDTH + COLUMN_GAP
++        if parent is not None:
++            parent_item = self._add_node(parent, selected=False, x=-column_x, y=0)
++            self._add_edge(parent_item.right_anchor(), center.left_anchor())
++
++        total_height = len(children) * NODE_HEIGHT + max(len(children) - 1, 0) * ROW_GAP
++        top = (NODE_HEIGHT - total_height) / 2
++        for index, child in enumerate(children):
++            child_item = self._add_node(child, selected=False, x=column_x, y=top + index * (NODE_HEIGHT + ROW_GAP))
++            self._add_edge(center.right_anchor(), child_item.left_anchor())
++
++        scene.setSceneRect(scene.itemsBoundingRect().adjusted(-2000, -2000, 2000, 2000))
++        self.canvas.fit()
++
++    def _add_node(self, rel: RelationshipRow, *, selected: bool, x: float, y: float) -> NodeItem:
++        item = NodeItem(rel, selected)
++        item.setPos(x, y)
++        item.setZValue(1)
++        self.canvas.scene().addItem(item)
++        return item
++
++    def _add_edge(self, start: QPointF, end: QPointF) -> None:
++        scene = self.canvas.scene()
++        bend = (end.x() - start.x()) / 2
++        path = QPainterPath(start)
++        path.cubicTo(start + QPointF(bend, 0), end - QPointF(bend, 0), end)
++        edge = scene.addPath(path, QPen(EDGE, 1.5))
++        edge.setFlag(QGraphicsItem.ItemIsSelectable, False)
++
++        arrow = QPolygonF([end, end + QPointF(-9, -5), end + QPointF(-9, 5)])
++        scene.addPolygon(arrow, QPen(EDGE, 1), QBrush(EDGE))
++
++        label = scene.addSimpleText(EDGE_LABEL)
++        label_font = QFont("Monospace")
++        label_font.setStyleHint(QFont.Monospace)
++        label_font.setPointSize(8)
++        label.setFont(label_font)
++        label.setBrush(QBrush(SUBTITLE_TEXT))
++        anchor = path.pointAtPercent(0.55)
++        label.setPos(anchor.x() - label.boundingRect().width() / 2, anchor.y() - label.boundingRect().height() - 4)
++        label.setZValue(2)
++
++    def _place_overlays(self) -> None:
++        margin = 12
++        for label in (self.incoming_label, self.outgoing_label):
++            label.adjustSize()
++        self.incoming_label.move(margin, margin)
++        self.outgoing_label.move(self.width() - self.outgoing_label.width() - margin, margin)
++        self.zoom_bar.adjustSize()
++        self.zoom_bar.move(
++            (self.width() - self.zoom_bar.width()) // 2,
++            self.height() - self.zoom_bar.height() - margin,
++        )
++        for widget in (self.incoming_label, self.outgoing_label, self.zoom_bar):
++            widget.raise_()
++
++    def resizeEvent(self, event) -> None:
++        self.canvas.setGeometry(self.rect())
++        self._place_overlays()
++        super().resizeEvent(event)
++
++    def showEvent(self, event) -> None:
++        # The graph may have been drawn while the tab was hidden (zero size).
++        super().showEvent(event)
++        self.canvas.setGeometry(self.rect())
++        self._place_overlays()
++        self.canvas.fit()
+diff --git a/sld/view.py b/sld/view.py
+index 82f54c9..2353e1b 100644
+--- a/sld/view.py
++++ b/sld/view.py
+@@ -1,7 +1,7 @@
+ # -*- coding: utf-8 -*-
+ from __future__ import annotations
+ 
+-from typing import Optional
++from typing import List, Optional
+ 
+ from PySide6.QtCore import Qt, Signal
+ from PySide6.QtWidgets import (
+@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
+     QMessageBox,
+     QSplitter,
+     QTableView,
++    QTabWidget,
+     QTreeWidget,
+     QTreeWidgetItem,
+     QTreeWidgetItemIterator,
+@@ -23,6 +24,7 @@ from PySide6.QtGui import QAction
+ 
+ from .detail_table_model import DetailTableModel
+ from .dialogs import NodeDialog
++from .graph_view import NodeGraphView
+ from .model import ROOT_TYPE, RelationshipRow
+ from .delegates import TypeComboDelegate
+ 
+@@ -75,9 +77,16 @@ class SLDView(QWidget):
+         self.table.verticalHeader().setVisible(False)
+         self.table.resizeRowsToContents()
+ 
++        self.graph = NodeGraphView()
++        self.graph.node_clicked.connect(self.select_node)
++
++        self.tabs = QTabWidget()
++        self.tabs.addTab(self.table, "Details")
++        self.tabs.addTab(self.graph, "Graph")
++
+         splitter = QSplitter(Qt.Horizontal)
+         splitter.addWidget(self.tree)
+-        splitter.addWidget(self.table)
++        splitter.addWidget(self.tabs)
+         splitter.setStretchFactor(0, 2)
+         splitter.setStretchFactor(1, 3)
+ 
+@@ -151,6 +160,14 @@ class SLDView(QWidget):
+         self.current_entry_name = rel.entry_name if rel is not None else None
+         self.detail_model.set_relationship(rel)
+ 
++    def set_graph_data(
++        self,
++        rel: Optional[RelationshipRow],
++        parent: Optional[RelationshipRow],
++        children: List[RelationshipRow],
++    ) -> None:
++        self.graph.set_graph(rel, parent, children)
++
+     def show_error(self, title: str, message: str) -> None:
+         QMessageBox.critical(self, title, message)
+ 
+diff --git a/tests/test_graph_view.py b/tests/test_graph_view.py
+new file mode 100644
+index 0000000..e05a59f
+--- /dev/null
++++ b/tests/test_graph_view.py
+@@ -0,0 +1,64 @@
++import sys
++
++from PySide6.QtWidgets import QApplication
++
++from sld.controller import SLDController
++from sld.graph_view import NodeItem
++from sld.model import RelationshipRow, SLDModel
++from sld.view import SLDView
++
++
++def get_app():
++    app = QApplication.instance()
++    if not app:
++        app = QApplication(sys.argv)
++    return app
++
++
++def make_controller(tmp_path):
++    get_app()
++    model = SLDModel(tmp_path / "graph.db", "Project")
++    model.ensure_schema()
++    root = model.root_node_id()
++    hv = model.add_relationship(RelationshipRow("HV", "", "HV", parent_id=root))
++    for name in ("Inv_B", "Inv_A"):
++        model.add_relationship(RelationshipRow(name, "", "Inverter", parent_id=hv))
++    view = SLDView()
++    return SLDController(model, view), view, hv
++
++
++def node_names(view):
++    return sorted(
++        (item.node_id, item.childItems()[1].text())
++        for item in view.graph.canvas.scene().items()
++        if isinstance(item, NodeItem)
++    )
++
++
++def test_graph_shows_parent_and_children_of_selected_node(tmp_path):
++    controller, view, hv = make_controller(tmp_path)
++    view.select_node(hv)
++
++    assert view.graph.incoming_label.text() == "Incoming  <b>1</b>"
++    assert view.graph.outgoing_label.text() == "Outgoing  <b>2</b>"
++    assert [name for _, name in node_names(view)] == ["Project", "HV", "Inv_B", "Inv_A"]
++
++
++def test_root_has_no_incoming(tmp_path):
++    controller, view, hv = make_controller(tmp_path)
++    view.select_node(controller.model.root_node_id())
++
++    assert view.graph.incoming_label.text() == "Incoming  <b>0</b>"
++    assert view.graph.outgoing_label.text() == "Outgoing  <b>1</b>"
++
++
++def test_clicking_a_graph_node_selects_it_in_the_tree(tmp_path):
++    controller, view, hv = make_controller(tmp_path)
++    view.select_node(hv)
++    child_id = controller.model.get_node_id("Inv_A")
++
++    view.graph.node_clicked.emit(child_id)
++
++    assert view.selected_node_id() == child_id
++    assert view.graph.incoming_label.text() == "Incoming  <b>1</b>"
++    assert view.graph.outgoing_label.text() == "Outgoing  <b>0</b>"
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-from typing import Optional
+from typing import List, Optional
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QSplitter,
     QTableView,
+    QTabWidget,
     QTreeWidget,
     QTreeWidgetItem,
     QTreeWidgetItemIterator,
@@ -22,7 +23,8 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QAction
 
 from .detail_table_model import DetailTableModel
-from .dialogs import NodeDialog
+from .dialogs import AddNodeDialog, EditNodeDialog
+from .graph_view import NodeGraphView
 from .model import ROOT_TYPE, RelationshipRow
 from .delegates import TypeComboDelegate
 from .sld_import import ImportReport
@@ -76,9 +78,16 @@ class SLDView(QWidget):
         self.table.verticalHeader().setVisible(False)
         self.table.resizeRowsToContents()
 
+        self.graph = NodeGraphView()
+        self.graph.node_clicked.connect(self.select_node)
+
+        self.tabs = QTabWidget()
+        self.tabs.addTab(self.table, "Details")
+        self.tabs.addTab(self.graph, "Graph")
+
         splitter = QSplitter(Qt.Horizontal)
         splitter.addWidget(self.tree)
-        splitter.addWidget(self.table)
+        splitter.addWidget(self.tabs)
         splitter.setStretchFactor(0, 2)
         splitter.setStretchFactor(1, 3)
 
@@ -152,6 +161,14 @@ class SLDView(QWidget):
         self.current_entry_name = rel.entry_name if rel is not None else None
         self.detail_model.set_relationship(rel)
 
+    def set_graph_data(
+        self,
+        rel: Optional[RelationshipRow],
+        parent: Optional[RelationshipRow],
+        children: List[RelationshipRow],
+    ) -> None:
+        self.graph.set_graph(rel, parent, children)
+
     def show_error(self, title: str, message: str) -> None:
         QMessageBox.critical(self, title, message)
 
@@ -181,8 +198,14 @@ class SLDView(QWidget):
         msg.setDefaultButton(QMessageBox.No)
         return msg.exec_() == QMessageBox.Yes
 
-    def open_node_dialog(self, *, title: str, data: Optional[RelationshipRow] = None) -> Optional[RelationshipRow]:
-        dialog = NodeDialog(self, title=title, data=data)
+    def add_node_dialog(self, *, title: str, data: Optional[RelationshipRow] = None) -> dict | None:
+        dialog = AddNodeDialog(self, title=title, data=data)
+        if dialog.exec_() == QDialog.Accepted:
+            return dialog.get_payload()
+        return None
+
+    def edit_node_dialog(self, *, title: str, data: Optional[RelationshipRow] = None) -> dict | None:
+        dialog = EditNodeDialog(self, title=title, data=data)
         if dialog.exec_() == QDialog.Accepted:
             return dialog.get_payload()
         return None

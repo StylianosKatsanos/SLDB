@@ -38,17 +38,6 @@ class NodeDialog(QDialog):
         # Kept when the user picks nothing (e.g. 'PROJECT' on the root, which is not in TYPES).
         self._original_type: Optional[str] = data.entry_type if data else None
 
-        # New checkbox
-        self.multiple_checkbox = QCheckBox("multiple inputs")
-
-        # New spinbox (positive integers only)
-        self.number_spin = QSpinBox()
-        self.number_spin.setMinimum(1)
-        self.number_spin.setMaximum(100)  # optional upper bound
-
-        # Disabled initially
-        self.number_spin.setEnabled(False)
-
         if data:
             self.name_edit.setText(data.entry_name)
             self.parent_edit.setText(data.attached_to)
@@ -60,41 +49,17 @@ class NodeDialog(QDialog):
             self.name_edit.setReadOnly(True)
             self.parent_edit.setReadOnly(True)
             self.type_combo.setEnabled(False)
-            self.multiple_checkbox.setEnabled(False)
 
         # Layout
-        form = QFormLayout(self)
-        form.addRow("Entry Name", self.name_edit)
-        form.addRow("Attached To", self.parent_edit)
-        form.addRow("Type", self.type_combo)
-
-        # Multiple Checkbox
-        form.addRow(self.multiple_checkbox)
-
-        # Number Row (initially hidden)
-        self.number_row_label = "Number"
-        form.addRow(self.number_row_label, self.number_spin)
-
-        # Connect signal
-        self.multiple_checkbox.stateChanged.connect(self._toggle_multiple)
+        self.form = QFormLayout(self)
+        self.form.addRow("Entry Name", self.name_edit)
+        self.form.addRow("Attached To", self.parent_edit)
+        self.form.addRow("Type", self.type_combo)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
-
-    def _toggle_multiple(self, state: int):
-        is_checked = self.multiple_checkbox.isChecked()
-        self.number_spin.setEnabled(is_checked)
-        if is_checked:
-            self.number_spin.setValue(1)
-
-        label = self.layout().labelForField(self.number_spin)
-        if label:
-            label.setEnabled(is_checked)
-
-        # Optional: resize dialog automatically
-        self.adjustSize()
+        self.form.addRow(buttons)
 
     def _populate_type_combo(self):
         for category, items in TYPES.items():
@@ -122,8 +87,6 @@ class NodeDialog(QDialog):
             "entry_name": self.name_edit.text().strip(),
             "attached_to": self.parent_edit.text().strip(),
             "entry_type": self._selected_type(),
-            "is_multiple": self.multiple_checkbox.isChecked(),
-            "multiple_count": self.number_spin.value(),
         }
 
     def get_data(self) -> RelationshipRow:
@@ -136,6 +99,60 @@ class NodeDialog(QDialog):
 
         return rel
 
+class AddNodeDialog(NodeDialog):
+    def __init__(self, parent: Optional[QWidget] = None, *, title: str = "Node",
+                 data: Optional[RelationshipRow] = None) -> None:
+        super().__init__(parent, title=title, data=data)
+
+        # New checkbox
+        self.multiple_checkbox = QCheckBox("multiple inputs")
+
+        # New spinbox (positive integers only)
+        self.number_spin = QSpinBox()
+        self.number_spin.setMinimum(1)
+        self.number_spin.setMaximum(100)  # optional upper bound
+
+        # Disabled initially
+        self.number_spin.setEnabled(False)
+
+        if self.is_root:
+            self.multiple_checkbox.setEnabled(False)
+
+        # Multiple Checkbox
+        self.form.insertRow(self.form.rowCount() - 1, self.multiple_checkbox)
+
+        # Number Row (initially disabled)
+        self.number_label = QLabel("Number")
+        self.number_label.setEnabled(False)
+        self.form.insertRow(self.form.rowCount() - 1, self.number_label, self.number_spin)
+
+        # Connect signal
+        self.multiple_checkbox.stateChanged.connect(self._toggle_multiple)
+
+    def _toggle_multiple(self, state: int):
+        is_checked = self.multiple_checkbox.isChecked()
+        self.number_spin.setEnabled(is_checked)
+        self.number_label.setEnabled(is_checked)
+
+        if is_checked:
+            self.number_spin.setValue(1)
+
+        # Optional: resize dialog automatically
+        self.adjustSize()
+
+    def get_payload(self) -> dict:
+        return (
+                super().get_payload() |
+                {
+                    "is_multiple": self.multiple_checkbox.isChecked(),
+                    "multiple_count": self.number_spin.value(),
+                }
+        )
+
+class EditNodeDialog(NodeDialog):
+    def __init__(self, parent: Optional[QWidget] = None, *, title: str = "Node",
+                 data: Optional[RelationshipRow] = None) -> None:
+        super().__init__(parent, title=title, data=data)
 
 class AboutSLDDialog(QDialog):
     def __init__(self, parent=None):
