@@ -89,10 +89,20 @@ class NodeDialog(QDialog):
             "entry_type": self._selected_type(),
         }
 
+    def get_data(self) -> RelationshipRow:
+        payload = self.get_payload()
+        rel = RelationshipRow(
+            entry_name=payload["entry_name"],
+            attached_to=payload["attached_to"],
+            entry_type=payload["entry_type"]
+        )
+
+        return rel
+
 class AddNodeDialog(NodeDialog):
     def __init__(self, parent: Optional[QWidget] = None, *, title: str = "Node",
                  data: Optional[RelationshipRow] = None) -> None:
-        super().__init__(parent, title=title,data=data)
+        super().__init__(parent, title=title, data=data)
 
         # New checkbox
         self.multiple_checkbox = QCheckBox("multiple inputs")
@@ -111,9 +121,10 @@ class AddNodeDialog(NodeDialog):
         # Multiple Checkbox
         self.form.insertRow(self.form.rowCount() - 1, self.multiple_checkbox)
 
-        # Number Row (initially hidden)
-        self.number_row_label = "Number"
-        self.form.insertRow(self.form.rowCount() - 1, self.number_row_label, self.number_spin)
+        # Number Row (initially disabled)
+        self.number_label = QLabel("Number")
+        self.number_label.setEnabled(False)
+        self.form.insertRow(self.form.rowCount() - 1, self.number_label, self.number_spin)
 
         # Connect signal
         self.multiple_checkbox.stateChanged.connect(self._toggle_multiple)
@@ -121,12 +132,10 @@ class AddNodeDialog(NodeDialog):
     def _toggle_multiple(self, state: int):
         is_checked = self.multiple_checkbox.isChecked()
         self.number_spin.setEnabled(is_checked)
+        self.number_label.setEnabled(is_checked)
+
         if is_checked:
             self.number_spin.setValue(1)
-
-        label = self.layout().labelForField(self.number_spin)
-        if label:
-            label.setEnabled(is_checked)
 
         # Optional: resize dialog automatically
         self.adjustSize()
@@ -140,16 +149,11 @@ class AddNodeDialog(NodeDialog):
                 }
         )
 
-    def get_data(self) -> RelationshipRow:
-        payload = self.get_payload()
-        rel = RelationshipRow(
-            entry_name=payload["entry_name"],
-            attached_to=payload["attached_to"],
-            entry_type=payload["entry_type"]
-        )
+class EditNodeDialog(NodeDialog):
+    def __init__(self, parent: Optional[QWidget] = None, *, title: str = "Node",
+                 data: Optional[RelationshipRow] = None) -> None:
 
-        return rel
-
+        super().__init__(parent, title=title, data=data)
 
 class AboutSLDDialog(QDialog):
     def __init__(self, parent=None):

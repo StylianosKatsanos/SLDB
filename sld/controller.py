@@ -148,7 +148,7 @@ class SLDController:
     def add_node(self) -> None:
         seed_parent = self.view.selected_entry_name() or ""
         data = RelationshipRow(entry_name="", attached_to=seed_parent, entry_type=None)
-        payload = self.view.open_node_dialog(title="Add node", data=data)
+        payload = self.view.add_node_dialog(title="Add node", data=data)
         if payload is None:
             return
         try:
@@ -183,7 +183,7 @@ class SLDController:
             self.view.show_error("Missing node", "The selected node no longer exists in the database.")
             self.reload_tree()
             return
-        payload = self.view.open_node_dialog(title="Edit node", data=current)
+        payload = self.view.edit_node_dialog(title="Edit node", data=current)
         if payload is None:
             return
         try:
