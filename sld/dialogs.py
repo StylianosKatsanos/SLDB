@@ -152,7 +152,6 @@ class AddNodeDialog(NodeDialog):
 class EditNodeDialog(NodeDialog):
     def __init__(self, parent: Optional[QWidget] = None, *, title: str = "Node",
                  data: Optional[RelationshipRow] = None) -> None:
-
         super().__init__(parent, title=title, data=data)
 
 class AboutSLDDialog(QDialog):
