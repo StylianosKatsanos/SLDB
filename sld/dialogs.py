@@ -38,6 +38,49 @@ class NodeDialog(QDialog):
         # Kept when the user picks nothing (e.g. 'PROJECT' on the root, which is not in TYPES).
         self._original_type: Optional[str] = data.entry_type if data else None
 
+        if data:
+            self.name_edit.setText(data.entry_name)
+            self.parent_edit.setText(data.attached_to)
+            self._set_type(data.entry_type)
+
+        # The project root's name, parent and type are fixed.
+        self.is_root = bool(data and data.entry_type == ROOT_TYPE)
+        if self.is_root:
+            self.name_edit.setReadOnly(True)
+            self.parent_edit.setReadOnly(True)
+            self.type_combo.setEnabled(False)
+
+        # Layout
+        form = QFormLayout(self)
+        form.addRow("Entry Name", self.name_edit)
+        form.addRow("Attached To", self.parent_edit)
+        form.addRow("Type", self.type_combo)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _populate_type_combo(self):
+        for category, items in TYPES.items():
+            # Disabled category header
+            self.type_combo.addItem(f"--- {category} ---")
+            index = self.type_combo.count() - 1
+            self.type_combo.model().item(index).setEnabled(False)
+
+            for item in items:
+                self.type_combo.addItem(item)
+
+    def _set_type(self, value: str):
+        index = self.type_combo.findText(value)
+        if index >= 0:
+            self.type_combo.setCurrentIndex(index)
+
+class AddNodeDialog(NodeDialog):
+    def __init__(self, parent: Optional[QWidget] = None, *, title: str = "Node",
+                 data: Optional[RelationshipRow] = None) -> None:
+        super().__init__(parent, title,data)
+
         # New checkbox
         self.multiple_checkbox = QCheckBox("multiple inputs")
 
@@ -62,11 +105,8 @@ class NodeDialog(QDialog):
             self.type_combo.setEnabled(False)
             self.multiple_checkbox.setEnabled(False)
 
-        # Layout
+        # Add Dialog Layout
         form = QFormLayout(self)
-        form.addRow("Entry Name", self.name_edit)
-        form.addRow("Attached To", self.parent_edit)
-        form.addRow("Type", self.type_combo)
 
         # Multiple Checkbox
         form.addRow(self.multiple_checkbox)
@@ -95,21 +135,6 @@ class NodeDialog(QDialog):
 
         # Optional: resize dialog automatically
         self.adjustSize()
-
-    def _populate_type_combo(self):
-        for category, items in TYPES.items():
-            # Disabled category header
-            self.type_combo.addItem(f"--- {category} ---")
-            index = self.type_combo.count() - 1
-            self.type_combo.model().item(index).setEnabled(False)
-
-            for item in items:
-                self.type_combo.addItem(item)
-
-    def _set_type(self, value: str):
-        index = self.type_combo.findText(value)
-        if index >= 0:
-            self.type_combo.setCurrentIndex(index)
 
     def _selected_type(self) -> Optional[str]:
         text = self.type_combo.currentText().strip()

@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import QAction
 
 from .detail_table_model import DetailTableModel
-from .dialogs import NodeDialog
+from .dialogs import AddNodeDialog
 from .graph_view import NodeGraphView
 from .model import ROOT_TYPE, RelationshipRow
 from .delegates import TypeComboDelegate
@@ -199,7 +199,7 @@ class SLDView(QWidget):
         return msg.exec_() == QMessageBox.Yes
 
     def open_node_dialog(self, *, title: str, data: Optional[RelationshipRow] = None) -> Optional[RelationshipRow]:
-        dialog = NodeDialog(self, title=title, data=data)
+        dialog = AddNodeDialog(self, title=title, data=data)
         if dialog.exec_() == QDialog.Accepted:
-            return dialog.get_payload()
+            return dialog.get_data()
         return None
