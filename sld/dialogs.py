@@ -51,15 +51,15 @@ class NodeDialog(QDialog):
             self.type_combo.setEnabled(False)
 
         # Layout
-        form = QFormLayout(self)
-        form.addRow("Entry Name", self.name_edit)
-        form.addRow("Attached To", self.parent_edit)
-        form.addRow("Type", self.type_combo)
+        self.form = QFormLayout(self)
+        self.form.addRow("Entry Name", self.name_edit)
+        self.form.addRow("Attached To", self.parent_edit)
+        self.form.addRow("Type", self.type_combo)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
+        self.form.addRow(buttons)
 
     def _populate_type_combo(self):
         for category, items in TYPES.items():
@@ -76,10 +76,23 @@ class NodeDialog(QDialog):
         if index >= 0:
             self.type_combo.setCurrentIndex(index)
 
+    def _selected_type(self) -> Optional[str]:
+        text = self.type_combo.currentText().strip()
+        if self.type_combo.currentIndex() < 0 or not text or text.startswith("---"):
+            return self._original_type
+        return text
+
+    def get_payload(self) -> dict:
+        return {
+            "entry_name": self.name_edit.text().strip(),
+            "attached_to": self.parent_edit.text().strip(),
+            "entry_type": self._selected_type(),
+        }
+
 class AddNodeDialog(NodeDialog):
     def __init__(self, parent: Optional[QWidget] = None, *, title: str = "Node",
                  data: Optional[RelationshipRow] = None) -> None:
-        super().__init__(parent, title,data)
+        super().__init__(parent, title=title,data=data)
 
         # New checkbox
         self.multiple_checkbox = QCheckBox("multiple inputs")
@@ -92,36 +105,18 @@ class AddNodeDialog(NodeDialog):
         # Disabled initially
         self.number_spin.setEnabled(False)
 
-        if data:
-            self.name_edit.setText(data.entry_name)
-            self.parent_edit.setText(data.attached_to)
-            self._set_type(data.entry_type)
-
-        # The project root's name, parent and type are fixed.
-        self.is_root = bool(data and data.entry_type == ROOT_TYPE)
         if self.is_root:
-            self.name_edit.setReadOnly(True)
-            self.parent_edit.setReadOnly(True)
-            self.type_combo.setEnabled(False)
             self.multiple_checkbox.setEnabled(False)
 
-        # Add Dialog Layout
-        form = QFormLayout(self)
-
         # Multiple Checkbox
-        form.addRow(self.multiple_checkbox)
+        self.form.insertRow(self.form.rowCount() - 1, self.multiple_checkbox)
 
         # Number Row (initially hidden)
         self.number_row_label = "Number"
-        form.addRow(self.number_row_label, self.number_spin)
+        self.form.insertRow(self.form.rowCount() - 1, self.number_row_label, self.number_spin)
 
         # Connect signal
         self.multiple_checkbox.stateChanged.connect(self._toggle_multiple)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        form.addRow(buttons)
 
     def _toggle_multiple(self, state: int):
         is_checked = self.multiple_checkbox.isChecked()
@@ -136,20 +131,14 @@ class AddNodeDialog(NodeDialog):
         # Optional: resize dialog automatically
         self.adjustSize()
 
-    def _selected_type(self) -> Optional[str]:
-        text = self.type_combo.currentText().strip()
-        if self.type_combo.currentIndex() < 0 or not text or text.startswith("---"):
-            return self._original_type
-        return text
-
     def get_payload(self) -> dict:
-        return {
-            "entry_name": self.name_edit.text().strip(),
-            "attached_to": self.parent_edit.text().strip(),
-            "entry_type": self._selected_type(),
-            "is_multiple": self.multiple_checkbox.isChecked(),
-            "multiple_count": self.number_spin.value(),
-        }
+        return (
+                super().get_payload() |
+                {
+                    "is_multiple": self.multiple_checkbox.isChecked(),
+                    "multiple_count": self.number_spin.value(),
+                }
+        )
 
     def get_data(self) -> RelationshipRow:
         payload = self.get_payload()

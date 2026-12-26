@@ -198,8 +198,8 @@ class SLDView(QWidget):
         msg.setDefaultButton(QMessageBox.No)
         return msg.exec_() == QMessageBox.Yes
 
-    def open_node_dialog(self, *, title: str, data: Optional[RelationshipRow] = None) -> Optional[RelationshipRow]:
+    def open_node_dialog(self, *, title: str, data: Optional[RelationshipRow] = None) -> dict | None:
         dialog = AddNodeDialog(self, title=title, data=data)
         if dialog.exec_() == QDialog.Accepted:
-            return dialog.get_data()
+            return dialog.get_payload()
         return None
